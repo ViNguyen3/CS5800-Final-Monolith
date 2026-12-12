@@ -1,13 +1,22 @@
 package edu.cpp.foodordering;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Initial implementation: one service owns pricing, payment, storage and notifications. */
+/** Facade: one simple entry point coordinates the ordering subsystems. */
 public class OrderService {
-    private final List<Order> orders = new ArrayList<>();
+    private final MenuRepository menu = MenuRepository.getInstance();
+    private final PaymentService payments = new PaymentService();
+    private final OrderRepository repository = new OrderRepository();
+    private final OrderEvents events = new OrderEvents();
+    private final NotificationObserver notifications = new NotificationObserver();
+    private final AuditObserver audit = new AuditObserver();
+
+    public OrderService() {
+        events.subscribe(notifications);
+        events.subscribe(audit);
+    }
 
     public record Order(int id, String food, List<String> toppings,
                         String payment, BigDecimal total, String status,
@@ -15,55 +24,29 @@ public class OrderService {
 
     public Order placeOrder(String food, List<String> toppings, String payment) {
         String item = normalize(food);
-        BigDecimal total;
-        if (item.equals("burger")) {
-            total = new BigDecimal("8.00");
-        } else if (item.equals("pizza")) {
-            total = new BigDecimal("10.00");
-        } else if (item.equals("salad")) {
-            total = new BigDecimal("7.00");
-        } else {
-            throw new IllegalArgumentException("Unknown food: " + food);
-        }
-
-        List<String> extras = new ArrayList<>();
+        Food product = menu.createFood(item);
+        int id = repository.nextId();
+        OrderBuilder builder = new OrderBuilder(id, product.name());
         for (String topping : toppings) {
             String extra = normalize(topping);
-            if (extra.equals("cheese")) {
-                total = total.add(new BigDecimal("1.00"));
-            } else if (extra.equals("avocado")) {
-                total = total.add(new BigDecimal("2.00"));
-            } else if (extra.equals("bacon")) {
-                total = total.add(new BigDecimal("1.50"));
-            } else {
-                throw new IllegalArgumentException("Unknown topping: " + topping);
-            }
-            extras.add(extra);
+            product = ToppingDecorator.apply(product, extra);
+            builder.addTopping(extra);
         }
-
         String method = normalize(payment);
-        String receipt;
-        if (method.equals("card")) {
-            receipt = "Simulated card payment approved";
-        } else if (method.equals("cash")) {
-            receipt = "Cash payment selected";
-        } else {
-            throw new IllegalArgumentException("Unknown payment: " + payment);
-        }
-
-        int id = orders.size() + 1;
-        String notification = "Order #" + id + " confirmed. " + receipt + ".";
-        Order order = new Order(id, item, List.copyOf(extras), method, total,
-                "CONFIRMED", notification);
-        orders.add(order);
+        BigDecimal total = product.price();
+        String receipt = payments.pay(method, total);
+        Order order = builder.payment(method).total(total)
+                .notification(NotificationObserver.format(id, receipt)).build();
+        repository.save(order);
+        events.publish(order);
         return order;
     }
 
-    public List<Order> getOrders() {
-        return List.copyOf(orders);
-    }
-
+    public List<Order> getOrders() { return repository.all(); }
+    public List<String> getNotifications() { return notifications.delivered(); }
+    public List<Integer> getConfirmedIds() { return audit.confirmedIds(); }
     private String normalize(String input) {
+        if (input == null) throw new IllegalArgumentException("Input cannot be null");
         return input.trim().toLowerCase(Locale.ROOT);
     }
 }
